@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Source this file to start profiling.
 # https://stackoverflow.com/questions/5014823/how-to-profile-a-bash-shell-script-slow-startup
+#
+# The log and timing files are written to a private temporary directory that
+# is removed when this shell exits. Run bash-profile-analyze on them (or copy
+# them elsewhere) before exiting.
+bashProfileDir=$(mktemp -d "${TMPDIR:-/tmp}/bash-profile.XXXXXX") || return 1
+# shellcheck disable=SC2064
+trap "rm -rf '$bashProfileDir'" EXIT
 exec 3>&2 2> >(
-    echo "Profiling to /tmp/sample-$$.log and /tmp/sample-$$.tim" >&2
-    tee /tmp/sample-$$.log |
+    echo "Profiling to $bashProfileDir/sample.log and $bashProfileDir/sample.tim" >&2
+    tee "$bashProfileDir/sample.log" |
         sed -u 's/^.*$/now/' |
-        date -f - +%s.%N > /tmp/sample-$$.tim
+        date -f - +%s.%N > "$bashProfileDir/sample.tim"
 )
 set -x
 
