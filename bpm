@@ -52,7 +52,7 @@ if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
     return 0
 fi
 
-BPM_VERSION="2.1.0"
+BPM_VERSION="2.1.2"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -115,6 +115,14 @@ bpm::includeAttempt() {
 # $1 - Folder to start searching from.
 # $2 - Name of library to include.
 #
+# When NAME is the name of the project that the folder is in, and its
+# `bpm.ini` has `include=FILE`, the project's own library is loaded from
+# FILE, the way `bpm bundle` bundles it. The project is the closest folder
+# with `bpm.ini`, searching from the folder up. See `bpm::includeOwnName`
+# for the rule. Otherwise the folder and its parents are searched for
+# `bpm-modules/.include/NAME`, and then the user's and the system's
+# libraries.
+#
 # The library's `bpm.ini` is read first. When its `[package]` section has
 # `bpm=RANGE` and this bpm's version is not in that range, nothing is
 # loaded. Otherwise each package in its `[dependencies]` section is
@@ -136,7 +144,7 @@ bpm::includeAttempt() {
 # can not be found or loaded, or the name is invalid. Returns 2 when no name
 # is given.
 bpm::includeFrom() {
-    local bpmIncDep bpmIncDeps bpmIncFile bpmIncKey bpmIncLine bpmIncNocase bpmIncOldPwd bpmIncPkg bpmIncRange bpmIncSearch bpmIncSection bpmIncVar
+    local bpmIncDep bpmIncDeps bpmIncDir bpmIncFile bpmIncInclude bpmIncModules bpmIncName bpmIncOldPwd bpmIncOwn bpmIncPkg bpmIncRange bpmIncRoot bpmIncSearch bpmIncStatus bpmIncVar
 
     if [[ -z "${2-}" ]]; then
         echo "No module name specified." >&2
@@ -159,77 +167,83 @@ bpm::includeFrom() {
     fi
 
     # Resolve ".." and similar things into a full path. Much faster than
-    # `$(cd "$1"; pwd)`. The extra slash at the end lets the loop below
+    # `$(cd "$1"; pwd)`. The extra slash at the end lets the loops below
     # remove one folder each time and still check the root folder.
     bpmIncOldPwd=$PWD
     cd "$1" || return 1
-    bpmIncSearch="$PWD/"
+    bpmIncDir=$PWD
     cd "$bpmIncOldPwd" || return 1
-    bpmIncFile=""
 
-    while [[ -n "$bpmIncSearch" && -z "$bpmIncFile" ]]; do
+    # The project that the folder is in, and whether NAME is its own
+    # library.
+    bpmIncSearch="${bpmIncDir%/}/"
+    bpmIncRoot=""
+
+    while [[ -n "$bpmIncSearch" && -z "$bpmIncRoot" ]]; do
         bpmIncSearch=${bpmIncSearch%/*}
 
-        if [[ -f "$bpmIncSearch/bpm-modules/.include/$2" ]]; then
-            bpmIncFile="$bpmIncSearch/bpm-modules/.include/$2"
+        if [[ -f "$bpmIncSearch/bpm.ini" ]]; then
+            bpmIncRoot=${bpmIncSearch:-/}
         fi
     done
 
-    # Then the user's libraries, the system's libraries and where
-    # `bpm install --global` puts libraries.
-    for bpmIncSearch in ~/.bpm "${BPM_GLOBAL_PATH-}" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}"; do
-        if [[ -z "$bpmIncFile" && -f "$bpmIncSearch/.include/$2" ]]; then
-            bpmIncFile="$bpmIncSearch/.include/$2"
+    bpmIncFile=""
+    bpmIncName=""
+    bpmIncOwn=""
+
+    if [[ -n "$bpmIncRoot" ]]; then
+        bpm::includeIni "${bpmIncRoot%/}/bpm.ini"
+        bpm::includeOwnName bpmIncOwn "$bpmIncRoot" "$bpmIncDir" "$bpmIncName" "$bpmIncInclude"
+    fi
+
+    if [[ -n "$bpmIncOwn" && "$bpmIncOwn" == "$2" ]]; then
+        bpmIncPkg=$bpmIncRoot
+        bpmIncModules="${bpmIncRoot%/}/bpm-modules"
+        bpmIncFile="${bpmIncRoot%/}/$bpmIncInclude"
+
+        if [[ ! -f "$bpmIncFile" ]]; then
+            echo "BPM include $2 is this project, but its include file does not exist: $bpmIncFile" >&2
+
+            return 1
         fi
-    done
+    else
+        bpmIncSearch="${bpmIncDir%/}/"
 
-    if [[ -z "$bpmIncFile" ]]; then
-        echo "BPM include not found: $2" >&2
+        while [[ -n "$bpmIncSearch" && -z "$bpmIncFile" ]]; do
+            bpmIncSearch=${bpmIncSearch%/*}
 
-        return 1
+            if [[ -f "$bpmIncSearch/bpm-modules/.include/$2" ]]; then
+                bpmIncFile="$bpmIncSearch/bpm-modules/.include/$2"
+            fi
+        done
+
+        # Then the user's libraries, the system's libraries and where
+        # `bpm install --global` puts libraries.
+        for bpmIncSearch in ~/.bpm "${BPM_GLOBAL_PATH-}" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}"; do
+            if [[ -z "$bpmIncFile" && -f "$bpmIncSearch/.include/$2" ]]; then
+                bpmIncFile="$bpmIncSearch/.include/$2"
+            fi
+        done
+
+        if [[ -z "$bpmIncFile" ]]; then
+            if [[ "$bpmIncName" == "$2" && -z "$bpmIncInclude" ]]; then
+                echo "BPM include not found: $2. The project in ${bpmIncRoot} is named $2, but its bpm.ini has no include=FILE in [package], so it has no library to load." >&2
+            else
+                echo "BPM include not found: $2" >&2
+            fi
+
+            return 1
+        fi
+
+        bpmIncModules=${bpmIncFile%/.include/*}
+        bpmIncPkg="$bpmIncModules/$2"
     fi
 
     # Mark it first, so a dependency cycle stops here.
     printf -v "$bpmIncVar" '%s' "$bpmIncFile"
-    bpmIncPkg="${bpmIncFile%/.include/*}/$2"
-    bpmIncDeps=()
-    bpmIncRange=""
 
-    # Read [dependencies] and [package] bpm from bpm.ini. Section names and
-    # keys are not case sensitive.
-    if [[ -f "$bpmIncPkg/bpm.ini" ]]; then
-        bpmIncNocase=-u
-        shopt -q nocasematch && bpmIncNocase=-s
-        shopt -s nocasematch
-        bpmIncSection=""
-
-        while IFS= read -r bpmIncLine || [[ -n "$bpmIncLine" ]]; do
-            bpmIncLine=${bpmIncLine#"${bpmIncLine%%[![:space:]]*}"}
-            bpmIncLine=${bpmIncLine%"${bpmIncLine##*[![:space:]]}"}
-
-            case "$bpmIncLine" in
-                \[*\])
-                    bpmIncSection=${bpmIncLine:1:${#bpmIncLine}-2}
-                    ;;
-
-                [\;\#]* | "") ;;
-
-                *=*)
-                    bpmIncKey=${bpmIncLine%%=*}
-                    bpmIncKey=${bpmIncKey%"${bpmIncKey##*[![:space:]]}"}
-
-                    if [[ "$bpmIncSection" == dependencies ]]; then
-                        bpmIncDeps[${#bpmIncDeps[@]}]=$bpmIncKey
-                    elif [[ "$bpmIncSection" == package && "$bpmIncKey" == bpm ]]; then
-                        bpmIncRange=${bpmIncLine#*=}
-                        bpmIncRange=${bpmIncRange#"${bpmIncRange%%[![:space:]]*}"}
-                    fi
-                    ;;
-            esac
-        done < "$bpmIncPkg/bpm.ini"
-
-        shopt "$bpmIncNocase" nocasematch
-    fi
+    # Read [dependencies] and [package] bpm from bpm.ini.
+    bpm::includeIni "${bpmIncPkg%/}/bpm.ini"
 
     if [[ -n "$bpmIncRange" ]] && ! semver::satisfies "${BPM_VERSION-}" "$bpmIncRange"; then
         echo "BPM include $2 needs bpm $bpmIncRange, but this is bpm ${BPM_VERSION-(unknown)}. Install a bpm in that range or a version of $2 that works with this bpm." >&2
@@ -244,7 +258,7 @@ bpm::includeFrom() {
             bpmIncDep=$(tr ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz <<< "$bpmIncDep")
         fi
 
-        if [[ -d "${bpmIncFile%/.include/*}/$bpmIncDep" && ! -f "${bpmIncFile%/.include/*}/.include/$bpmIncDep" ]]; then
+        if [[ -d "$bpmIncModules/$bpmIncDep" && ! -f "$bpmIncModules/.include/$bpmIncDep" ]]; then
             continue
         fi
 
@@ -256,11 +270,146 @@ bpm::includeFrom() {
         fi
     done
 
-    if ! bpm::includeAttempt "$bpmIncVar" "$bpmIncFile"; then
+    if [[ -n "$bpmIncOwn" && "$bpmIncOwn" == "$2" ]]; then
+        # Load the project's library from the project's folder, the way the
+        # include file of an installed package does.
+        bpmIncOldPwd=$PWD
+        cd "$bpmIncPkg" || return 1
+        bpmIncStatus=0
+        bpm::includeAttempt "$bpmIncVar" "$bpmIncFile" || bpmIncStatus=1
+        cd "$bpmIncOldPwd" || return 1
+    else
+        bpmIncStatus=0
+        bpm::includeAttempt "$bpmIncVar" "$bpmIncFile" || bpmIncStatus=1
+    fi
+
+    if [[ "$bpmIncStatus" -ne 0 ]]; then
         unset "$bpmIncVar"
 
         return 1
     fi
+}
+
+
+# Reads the values that `bpm::includeFrom` needs from a `bpm.ini` file,
+# without other libraries, because it runs before they are loaded.
+#
+# $1 - The `bpm.ini` file.
+#
+# Sets these variables, which the caller must declare as local:
+#
+# * `bpmIncDeps` - Array of the keys in `[dependencies]`, in order.
+# * `bpmIncInclude` - `include` in `[package]`.
+# * `bpmIncName` - `name` in `[package]`, in lowercase.
+# * `bpmIncRange` - `bpm` in `[package]`.
+#
+# Section names and keys are not case sensitive. Values are trimmed. A
+# missing file sets empty values.
+#
+# Returns nothing.
+# The variables are the caller's.
+# shellcheck disable=SC2034
+bpm::includeIni() {
+    local bpmIncKey bpmIncLine bpmIncNocase bpmIncSection bpmIncValue
+
+    bpmIncDeps=()
+    bpmIncInclude=""
+    bpmIncName=""
+    bpmIncRange=""
+
+    [[ -f "$1" ]] || return 0
+
+    bpmIncNocase=-u
+    shopt -q nocasematch && bpmIncNocase=-s
+    shopt -s nocasematch
+    bpmIncSection=""
+
+    while IFS= read -r bpmIncLine || [[ -n "$bpmIncLine" ]]; do
+        bpmIncLine=${bpmIncLine#"${bpmIncLine%%[![:space:]]*}"}
+        bpmIncLine=${bpmIncLine%"${bpmIncLine##*[![:space:]]}"}
+
+        case "$bpmIncLine" in
+            \[*\])
+                bpmIncSection=${bpmIncLine:1:${#bpmIncLine}-2}
+                ;;
+
+            [\;\#]* | "") ;;
+
+            *=*)
+                bpmIncKey=${bpmIncLine%%=*}
+                bpmIncKey=${bpmIncKey%"${bpmIncKey##*[![:space:]]}"}
+                bpmIncValue=${bpmIncLine#*=}
+                bpmIncValue=${bpmIncValue#"${bpmIncValue%%[![:space:]]*}"}
+
+                if [[ "$bpmIncSection" == dependencies ]]; then
+                    bpmIncDeps[${#bpmIncDeps[@]}]=$bpmIncKey
+                elif [[ "$bpmIncSection" == package ]]; then
+                    case "$bpmIncKey" in
+                        bpm)
+                            bpmIncRange=$bpmIncValue
+                            ;;
+
+                        include)
+                            bpmIncInclude=$bpmIncValue
+                            ;;
+
+                        name)
+                            bpmIncName=$bpmIncValue
+                            ;;
+                    esac
+                fi
+                ;;
+        esac
+    done < "$1"
+
+    shopt "$bpmIncNocase" nocasematch
+
+    # Package names are always lowercase.
+    if [[ "$bpmIncName" == *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]* ]]; then
+        bpmIncName=$(tr ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz <<< "$bpmIncName")
+    fi
+}
+
+
+# Decides whether a script's `bpm::include NAME` means its own project's
+# library. `bpm::include` and `bpm bundle` both use this rule.
+#
+# $1 - Target variable. Set to the project's package name, or to an empty
+#      string when the project's library is not used.
+# $2 - The project's folder: the closest folder with `bpm.ini`, searching
+#      from the script's folder up. A full path.
+# $3 - The script's folder, a full path.
+# $4 - The project's package name, `name` in `[package]`, in lowercase.
+# $5 - The project's include file, `include` in `[package]`.
+#
+# `bpm::include NAME`, with NAME from $1, means the project's own library
+# when all of these are true:
+#
+# * The project's `bpm.ini` has `name` and `include` in `[package]`.
+# * The script is in the project's folder or below it, but not in its
+#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
+#   package, so NAME means the installed package there.
+#
+# Then NAME means the project itself, also when a package with the same name
+# is installed in `bpm-modules`.
+#
+# Returns nothing.
+bpm::includeOwnName() {
+    local bpmOwnResult
+
+    bpmOwnResult=""
+
+    if [[ -n "$4" && -n "$5" ]]; then
+        case "$3/" in
+            "${2%/}/bpm-modules/"*) ;;
+
+            "${2%/}/"*)
+                bpmOwnResult=$4
+                ;;
+        esac
+    fi
+
+    printf -v "$1" '%s' "$bpmOwnResult"
 }
 
 
@@ -5847,6 +5996,38 @@ bpm::bundle() {
         return 1
     fi
 
+    # The bundle is written next to the output file and renamed into place,
+    # so its folder must exist and be writable. Check before doing any
+    # work. The folder is never made: a mistyped path should not leave
+    # new folders behind.
+    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+        bpm::bundleDirname bundleDir "$bundleOutput"
+
+        if [[ ! -e "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder does not exist: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ ! -d "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder is not a folder: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ ! -w "$bundleDir" || ! -x "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder is not writable: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ -d "$bundleOutput" ]]; then
+            log::error "bpm bundle: output is a folder, not a file: $bundleOutput"
+
+            return 1
+        fi
+    fi
+
     # Find the project.
     if [[ "$bundleEntry" == "-" ]]; then
         bundleDir=$PWD
@@ -6503,16 +6684,10 @@ bpm::bundleLibrary() {
 # $3 - Folder of the script, a full path.
 # $4 - The script file.
 #
-# The script bundles the project's own library when all of these are true:
-#
-# * The project's `bpm.ini` has `name` and `include` in `[package]`.
-# * The script has a line that is only `bpm::include NAME` for that name.
-# * The script is in the project's folder or below it, but not in its
-#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
-#   package, so NAME means the installed package there.
-#
-# Then NAME means the project itself, also when a package with the same name
-# is installed in `bpm-modules`.
+# The script bundles the project's own library when NAME means the
+# project's own library for the script's folder, by the same rule as
+# `bpm::include` (see `bpm::includeOwnName`), and the script has a line that
+# is only `bpm::include NAME` for that name.
 #
 # Returns true (0) on success, 1 when the script can not be read.
 bpm::bundleOwnName() {
@@ -6523,22 +6698,17 @@ bpm::bundleOwnName() {
     bpm::bundleIniValue ownName "$ownRoot" package name
     bpm::bundleIniValue ownInclude "$ownRoot" package include
     string::toLower ownName "$ownName"
+    bpm::includeOwnName ownName "$ownRoot" "$3" "$ownName" "$ownInclude"
 
-    if [[ -n "$ownName" && -n "$ownInclude" ]]; then
-        case "$3/" in
-            "$ownRoot/bpm-modules/"*) ;;
+    if [[ -n "$ownName" ]]; then
+        ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
 
-            *)
-                ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
-
-                while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
-                    if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
-                        ownResult=$ownName
-                        break
-                    fi
-                done < "$4" || return 1
-                ;;
-        esac
+        while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
+            if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
+                ownResult=$ownName
+                break
+            fi
+        done < "$4" || return 1
     fi
 
     local "$1" && assign::value "$1" "$ownResult"
@@ -6884,6 +7054,8 @@ bpm::checkBpmVersion() {
 # unable to be determined. Returns 3 if the archive could not be expanded or
 # if there is invalid library information encountered.
 bpm::downloadPackage() {
+    local publicUrl
+
     if bpm::isVersionRange "$3"; then
         bpm::downloadPackageFromRegistry "$1" "$2" "${3:-*}"
     elif [[ -d "$3" ]]; then
@@ -6893,7 +7065,8 @@ bpm::downloadPackage() {
     elif [[ "$3" == *://* ]]; then
         bpm::downloadPackageFromHttp "$1" "$2" "$3"
     else
-        log::error "Unable to download package $2: $3"
+        bpm::publicUrl publicUrl "$3"
+        log::error "Unable to download package $2: $publicUrl"
         log::error "No known method of download."
 
         return 2
@@ -6943,7 +7116,13 @@ bpm::downloadPackageFromFile() {
     mkdir -p "$dest" || return 1
     cp "$3" "$dest/.bpm-archive" || return 1
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $3"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "" "$checksum"
@@ -6963,14 +7142,28 @@ bpm::downloadPackageFromFile() {
 # as not being able to make a folder. Returns 2 if there's a download problem.
 # Returns 3 if the archive can not be expanded.
 bpm::downloadPackageFromHttp() {
-    local checksum dest
+    local checksum dest publicUrl
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $3"
-    bpm::getUrl "$3" > "$dest/.bpm-archive" || return 2
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$3"
+    log::debug "Downloading: $publicUrl"
+
+    if ! bpm::getUrl "$3" > "$dest/.bpm-archive"; then
+        log::error "Unable to download $2 from $publicUrl"
+
+        return 2
+    fi
+
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $publicUrl"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$3" "$checksum"
@@ -7001,14 +7194,16 @@ bpm::downloadPackageFromHttp() {
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum compared definitionPrefix dest iniData url version versions
+    local best checksum compared definitionPrefix dest iniData iniUrl publicUrl url version versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
-    iniData=$(bpm::getUrl "${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini" || :)
+    iniUrl="${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini"
+    iniData=$(bpm::getUrl "$iniUrl" || :)
 
     if [[ -z "$iniData" ]]; then
-        log::error "Unable to download package information from registry. Package not found."
+        bpm::publicUrl publicUrl "$iniUrl"
+        log::error "$2 is not in the registry, or the registry could not be reached: $publicUrl"
 
         return 3
     fi
@@ -7047,17 +7242,32 @@ bpm::downloadPackageFromRegistry() {
     fi
 
     if [[ -z "$url" ]]; then
-        log::error "No download URL in the package's information."
+        log::error "The registry has no download URL for $2."
 
         return 3
     fi
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $url"
-    bpm::getUrl "$url" > "$dest/.bpm-archive" || return 2
+
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$url"
+    log::debug "Downloading: $publicUrl"
+
+    if ! bpm::getUrl "$url" > "$dest/.bpm-archive"; then
+        log::error "Unable to download $2 from $publicUrl"
+
+        return 2
+    fi
+
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $publicUrl"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum" "$best"
@@ -7284,7 +7494,8 @@ A line "bpm::include NAME", where NAME is the project's own package
 (name= and include= in [package] of its bpm.ini), bundles the project's
 own library there, after its dependencies. The header shows it as "this
 project". This works for scripts in the project's folder, but not in its
-bpm-modules folder; there NAME is the installed package.
+bpm-modules folder; there NAME is the installed package. bpm::include
+follows the same rule when the script runs without bundling.
 
 A library may only define functions and variables. Commands at its top
 level, outside functions, are refused with the file and line. Lines that
@@ -7296,7 +7507,8 @@ Options:
     -o FILE, --output FILE
                 Write the bundle to FILE instead of stdout. FILE is
                 replaced only when the bundle was made without errors, and
-                it is made executable.
+                it is made executable. FILE's folder must exist and be
+                writable; it is not made.
     --check     Do not write anything. Make the bundle and compare it with
                 FILE from -o. Exits with 1 and shows the differences when
                 FILE is missing or different. Use this in CI.
@@ -7305,6 +7517,7 @@ Options:
 
 Examples:
 
+    mkdir -p dist
     bpm bundle -o dist/my-tool my-tool
     bpm bundle --check -o dist/my-tool my-tool
     bpm bundle --update -o dist/my-tool my-tool
@@ -7337,13 +7550,18 @@ EOF_HELP
 #
 # See `bpm::installPackage()` for more details.
 #
-# This returns true (0) on success. Returns 1 when there is nothing to install,
-# when an option is not known, when `bpm.ini` needs a different version of
-# bpm (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or
-# when the last package fails to install. The other packages are still
-# installed when one fails.
+# `bpm install NAME` does not change `bpm.ini`. List the package in its
+# `[dependencies]` to keep it.
+#
+# This returns true (0) when every package is installed. Returns 1 when
+# there is nothing to install, when an option is not known, when `bpm.ini`
+# can not be read, when it needs a different version of bpm
+# (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or when
+# any package or any of their dependencies fails to install. The other
+# packages are still installed when one fails, and each failure is reported
+# on stderr with the name of the package.
 bpm::install() {
-    local binDir iniFile iniPrefix libDir package result userInstall versionVar
+    local binDir failed iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
     userInstall=false
@@ -7356,8 +7574,14 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
+        if ! iniData=$(cat "$iniFile"); then
+            log::error "Unable to read $iniFile"
+
+            return 1
+        fi
+
         ini::prefix iniPrefix
-        ini::parse "$iniPrefix" "$(cat "$iniFile")"
+        ini::parse "$iniPrefix" "$iniData"
         bpm::checkBpmVersion "$iniPrefix" "$iniFile" || return 1
         bpm::packagesFromIni "$iniFile" dependencies || return 1
         bpm::packagesFromIni "$iniFile" devDependencies || return 1
@@ -7398,23 +7622,28 @@ bpm::install() {
     fi
 
     # Now install everything. Keep going when one package fails so the
-    # others still get installed.
-    #
-    # The result is the result of the last package, as it always was. Many
-    # bpm.ini files list devDependencies that are not in the registry (such
-    # as embed-docs), so failing when any package fails would make
-    # "bpm install" fail in those projects.
-    result=0
+    # others still get installed, and fail at the end.
+    failed=()
 
     if [[ "${#BPM_INSTALL_LIST[@]}" -gt 0 ]]; then
         for package in "${BPM_INSTALL_LIST[@]}"; do
             string::toHex versionVar "$package"
             versionVar="BPM_INSTALL_LIST_$versionVar"
-            result=0
-            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}" || result=$?
+
+            if ! bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}"; then
+                string::toLower package "$package"
+                failed[${#failed[@]}]=$package
+            fi
         done
     else
         log::debug "No packages to install."
+    fi
+
+    result=0
+
+    if [[ "${#failed[@]}" -gt 0 ]]; then
+        log::error "Failed to install ${#failed[@]} of ${#BPM_INSTALL_LIST[@]} packages: ${failed[*]}"
+        result=1
     fi
 
     if $userInstall && [[ "$result" -eq 0 ]]; then
@@ -7466,12 +7695,18 @@ bpm::install() {
 # When the package is already installed it is not changed. If the version
 # specifier is a range that the installed version is not in, this warns.
 #
+# The dependencies are installed before the include file and the programs
+# are set up. When anything fails, the package is removed again, with its
+# include file and programs, so it is not left half installed and a later
+# install tries it again. Its dependencies that did install are kept. Each
+# failure is reported on stderr with the name of the package.
+#
 # This returns true (0) on success. Returns 1 if the package name is invalid,
 # if there is any issue downloading the package, if it needs a different
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies installed package packagePrefix result version
+    local dependency dependencies installed package packagePrefix publicSpec result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -7501,7 +7736,8 @@ bpm::installPackage() {
     echo "Installing $package"
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
-        log::error "Error downloading package."
+        bpm::publicUrl publicSpec "${4:-*}"
+        log::error "Could not install $package ($publicSpec): unable to download or copy it."
 
         # Remove the partially installed package so a later install does
         # not treat it as already installed.
@@ -7526,19 +7762,40 @@ bpm::installPackage() {
         return 1
     fi
 
-    # Install
+    # Install any dependencies. Keep going when one fails so all of the
+    # failures are reported.
     result=0
-    bpm::linkIncludeFile "$1" "$package" "$packagePrefix" || result=1
-    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix" || result=1
-
-    # Install any dependencies
     ini::get dependencies "$packagePrefix" dependencies
 
     if [[ "${#dependencies[@]}" -gt 0 ]]; then
         for dependency in "${dependencies[@]}"; do
             ini::get version "$packagePrefix" dependencies "$dependency"
-            bpm::installPackage "$1" "$2" "$dependency" "$version" || result=1
+
+            if ! bpm::installPackage "$1" "$2" "$dependency" "$version"; then
+                string::toLower dependency "$dependency"
+                log::error "Could not install $package: its dependency $dependency failed to install."
+                result=1
+            fi
         done
+    fi
+
+    if [[ "$result" -eq 0 ]] && ! bpm::linkIncludeFile "$1" "$package" "$packagePrefix"; then
+        log::error "Could not install $package: unable to set up its include file."
+        result=1
+    fi
+
+    if [[ "$result" -eq 0 ]] && ! bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix"; then
+        log::error "Could not install $package: unable to set up its programs from [install]."
+        result=1
+    fi
+
+    if [[ "$result" -ne 0 ]]; then
+        # bpm::linkPrograms removes the programs it wrote when it fails.
+        if grep -q "^# Generated include file for bpm$" "$1/.include/$package" 2> /dev/null; then
+            rm -f "$1/.include/$package"
+        fi
+
+        rm -rf "${1:?}/${package:?}"
     fi
 
     return "$result"
@@ -7704,19 +7961,26 @@ EOF
 # $3 - Package name.
 # $4 - INI prefix.
 #
-# Each wrapper is named after the file it runs. When the wrapper is sourced
-# it sources the file, otherwise it runs it. It decides with
-# `sourced::isSourced`, which is copied into it from this bpm, so the wrapper
-# needs nothing else. An existing file in the bin folder is only replaced
-# when it is a wrapper that bpm generated, so a package can not replace
-# other programs, such as ones in `/usr/bin` during a global install.
+# The `[install]` section lists programs as `NAME=FILE`, like `bin` in npm.
+# The wrapper is named NAME and runs FILE, which is relative to the package
+# and may be in a subfolder, such as `bin/tool`. NAME must be a plain file
+# name. Keys in INI files are not case sensitive, so the command is NAME in
+# lowercase. When the wrapper is sourced it sources FILE, otherwise it runs it.
+# It decides with `sourced::isSourced`, which is copied into it from this
+# bpm, so the wrapper needs nothing else. An existing file in the bin folder
+# is only replaced when it is a wrapper that bpm generated, so a package can
+# not replace other programs, such as ones in `/usr/bin` during a global
+# install.
+#
+# Every program is checked before any wrapper is written. When a wrapper can
+# not be written, the wrappers written so far are removed again.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
-# a program is outside the package (also through a symbolic link), does
-# not exist, would replace a file that bpm did not generate, or the wrapper
-# can not be written.
+# NAME is not a plain file name, when FILE is outside the package (also
+# through a symbolic link) or does not exist, when the wrapper would replace
+# a file that bpm did not generate, or when it can not be written.
 bpm::linkPrograms() {
-    local dest isSourced libFolderResolved oldPwd programs quoted src
+    local dest dests failed i isSourced libFolderResolved name names oldPwd programs quoted written
 
     ini::get programs "$4" install
 
@@ -7734,11 +7998,26 @@ bpm::linkPrograms() {
     libFolderResolved=$PWD
     cd "$oldPwd" || return 1
 
-    for src in "${programs[@]}"; do
-        ini::get dest "$4" install "$src"
+    names=()
+    dests=()
+
+    for name in "${programs[@]}"; do
+        ini::get dest "$4" install "$name"
+
+        # Keys in INI files are not case sensitive and come back in
+        # uppercase. Commands are in lowercase, like package names.
+        string::toLower name "$name"
+
+        # The name becomes a file in the bin folder, so it must not lead
+        # anywhere else or be hidden.
+        if [[ -z "$name" || "$name" == [.-]* || "$name" == *[!a-zA-Z0-9._+@-]* ]]; then
+            log::error "Invalid program name in [install]: $name"
+
+            return 1
+        fi
 
         if [[ -z "$dest" ]]; then
-            log::error "Destination is empty for program: $src"
+            log::error "File is empty for program: $name"
 
             return 1
         fi
@@ -7761,27 +8040,39 @@ bpm::linkPrograms() {
             return 1
         fi
 
-        if [[ ! -d "$2" ]]; then
-            mkdir -p "$2" || return 1
-        fi
-
-        src=${dest##*/}
-
-        if [[ -e "$2/$src" || -L "$2/$src" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$src" 2> /dev/null; then
-            log::error "Refusing to replace a file that bpm did not create: $2/$src"
+        if [[ -e "$2/$name" || -L "$2/$name" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$name" 2> /dev/null; then
+            log::error "Refusing to replace a file that bpm did not create: $2/$name"
 
             return 1
         fi
 
+        names[${#names[@]}]=$name
+        dests[${#dests[@]}]=$dest
+    done
+
+    if [[ ! -d "$2" ]]; then
+        mkdir -p "$2" || return 1
+    fi
+
+    failed=false
+    written=()
+    i=0
+
+    while [[ "$i" -lt "${#names[@]}" ]]; do
+        name=${names[i]}
+        dest=${dests[i]}
+        i=$((i + 1))
+
         # The path comes from the package. Quote it so it can not break out
         # of the generated script.
         printf -v quoted '%q' "$libFolderResolved/$dest"
-        log::debug "Writing program wrapper $src -> $3/$dest"
+        log::debug "Writing program wrapper $name -> $3/$dest"
 
         # Remove an old wrapper first. Writing to it would follow it if it
         # were a symbolic link.
-        rm -f "${2:?}/${src:?}"
-        cat > "$2/$src" <<EOF || return 1
+        rm -f "${2:?}/${name:?}"
+        written[${#written[@]}]="$2/$name"
+        cat > "$2/$name" <<EOF || failed=true
 #!/usr/bin/env bash
 # Generated command file for bpm
 $isSourced
@@ -7792,8 +8083,19 @@ else
     $quoted \${@+"\$@"}
 fi
 EOF
-        chmod 755 "$2/$src" || return 1
+        $failed || chmod 755 "$2/$name" || failed=true
+
+        if $failed; then
+            break
+        fi
     done
+
+    if $failed; then
+        log::error "Unable to write the program $name: $2/$name"
+        rm -f "${written[@]}"
+
+        return 1
+    fi
 }
 
 
