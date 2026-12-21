@@ -15,10 +15,10 @@ elif [[ "$(date +%N)" != "N" ]]; then
     time::stampHr() {
         bashTimeStamp=$(date +%s.%N)
     }
-elif python -c 'from time import time; print "%.9f" % time();' > /dev/null; then
+elif python3 -c 'from time import time; print("%.9f" % time())' &> /dev/null; then
     # BSD version of date. Fall back to Python if available (much slower)
     time::stampHr() {
-        bashTimeStamp=$(python -c 'from time import time; print "%.9f" % time();')
+        bashTimeStamp=$(python3 -c 'from time import time; print("%.9f" % time())')
     }
 else
     # Fall back to seconds - most basic version of bash
