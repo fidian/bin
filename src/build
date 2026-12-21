@@ -1,6 +1,7 @@
 #!/bin/bash
 
 for D in */; do (
+    D=${D%/}
     echo ""
     echo ""
     echo ""
@@ -8,7 +9,7 @@ for D in */; do (
     echo "# $D"
     echo "#"
     echo ""
-	cd $D
+    cd "$D"
 
     if [[ -f Makefile.PL ]]; then
         perl Makefile.PL

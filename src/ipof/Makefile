@@ -1,5 +1,5 @@
 CC=gcc
-CCOPTS=-Os -Wall
+CCOPTS=-Os -Wall -std=gnu17
 STRIP=strip
 STRIPOPTS=--strip-unneeded
 
