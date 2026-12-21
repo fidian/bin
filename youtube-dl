@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
-# github.com/wernight/docker-youtube-dl
+# youtube-dl is unmaintained; this runs yt-dlp instead, which accepts the
+# same options. z-setup-new-computer installs yt-dlp to ~/.local/bin.
 
-docker run --rm --user "$UID:$GID" -v "$PWD:/downloads" wernight/youtube-dl ${@+"$@"}
+if ! hash yt-dlp &> /dev/null; then
+    echo "yt-dlp is not installed. Run z-setup-new-computer or see" >&2
+    echo "https://github.com/yt-dlp/yt-dlp/wiki/Installation" >&2
+    exit 1
+fi
+
+exec yt-dlp "$@"

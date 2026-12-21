@@ -741,7 +741,7 @@ if promptYesNo "Set up dconf with default values?"; then
         "/org/gnome/rhythmbox/sources/visible-columns=['post-time', 'rating', 'duration', 'genre', 'artist', 'first-seen', 'bitrate']" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/binding='<Primary><Alt>k'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/command='KeePass/edit'" \
-        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/name='KeePassX'" \
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/name='KeePassXC'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/binding='<Primary><Alt>minus'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/command='bin/mouse-down'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/name='mouse down'" \
@@ -788,23 +788,50 @@ if promptYesNo "Check for radio-related software packages?"; then
         done
     fi
 
-    if promptYesNo "Install/reinstall CHiRP?"; then
+    # CHIRP-next is distributed as an AppImage, which is the project's
+    # recommended way to run it on Linux.
+    # https://chirpmyradio.com/projects/chirp/wiki/ChirpOnLinux
+    if promptYesNo "Install/reinstall CHIRP?"; then
+        requireCommand curl
+
+        if [[ -n "$(findMissingPackages libfuse2t64)" ]]; then
+            debug "Installing libfuse2t64 for AppImage support"
+            installPackage libfuse2t64
+        fi
+
         mkdir -p Applications
-        debug "Removing old versions"
-        rm Applications/chirp-daily-*.flatpak &> /dev/null || :
-        debug "Finding download link"
-        fn=$(curl -s -L "https://trac.chirp.danplanet.com/download?stream=daily" | bin/pup 'a[href*="flatpak"] text{}')
-        name=${fn%.flatpak}
-        debug "Downloading CHiRP flatpak"
-        curl -so "Applications/$fn" "https://trac.chirp.danplanet.com/chirp_daily/${name#chirp-}/${fn}"
-        debug "Installing CHiRP"
-        flatpak install "Applications/$fn"
+        debug "Finding the latest CHIRP-next build"
+
+        # Redirects to https://archive.chirpmyradio.com/chirp_next/next-YYYYMMDD/
+        chirpUrl=$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://archive.chirpmyradio.com/download?stream=next" || :)
+        chirpBuild=${chirpUrl%/}
+        chirpBuild=${chirpBuild##*/next-}
+
+        if [[ "$chirpBuild" =~ ^[0-9]{8}$ ]]; then
+            fn="Chirp-next-$chirpBuild-x86_64.AppImage"
+            debug "Downloading $fn"
+
+            if curl -fL -o "Applications/$fn.tmp" "https://archive.chirpmyradio.com/chirp_next/next-$chirpBuild/$fn"; then
+                debug "Removing old versions"
+                rm -f Applications/Chirp-next-*-x86_64.AppImage Applications/chirp-daily-*.flatpak
+                mv "Applications/$fn.tmp" "Applications/$fn"
+                chmod a+x "Applications/$fn"
+                ln -sfn "$fn" Applications/chirp
+                debug "CHIRP installed as ~/Applications/chirp"
+            else
+                rm -f "Applications/$fn.tmp"
+                pauseUntilConfirmed "Error: Unable to download CHIRP. Download the Linux AppImage manually from https://chirpmyradio.com/projects/chirp/wiki/Download and save it in ~/Applications."
+            fi
+        else
+            pauseUntilConfirmed "Error: Unable to find the latest CHIRP build. Download the Linux AppImage manually from https://chirpmyradio.com/projects/chirp/wiki/Download and save it in ~/Applications."
+        fi
+
         debug "Adding user to dialout group"
         sudo usermod -aG dialout "$USER"
     fi
 fi
 
-optional=($(findMissingPackages keepassx));
+optional=($(findMissingPackages keepassxc));
 
 if [[ "${#optional[@]}" -gt 0 ]] && promptYesNo "Check for and ask to install optional software?"; then
     debug "Missing optional packages: ${optional[*]}"
@@ -835,6 +862,16 @@ fi
 
 if promptYesNo "Install prerequisites for OpenVideoDownloader?"; then
     sudo apt install libfuse2t64 ffmpeg
+fi
+
+# Official yt-dlp release binary; update it later with "yt-dlp -U".
+# https://github.com/yt-dlp/yt-dlp/wiki/Installation
+if ! commandExists yt-dlp && promptYesNo "Install yt-dlp to ~/.local/bin?"; then
+    requireCommand curl
+    requireCommand ffmpeg
+    mkdir -p .local/bin
+    curl -fL -o .local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+    chmod a+rx .local/bin/yt-dlp
 fi
 
 echo ""
