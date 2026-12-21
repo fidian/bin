@@ -210,7 +210,7 @@ function installPackage() {
 function installPackageFromUrl() {
     local url="$1" fn="${1##*/}"
     requireCommand curl
-    curl -o "$fn" "https://dl.google.com/linux/direct/$fn"
+    curl -fL -o "$fn" "$url"
 
     case "$packageSystem" in
         apt)
@@ -354,11 +354,11 @@ function setupGitConfig() {
 function uninstallPackage() {
     case "$packageSystem" in
         apt)
-            sudo apt remove -y "$package"
+            sudo apt remove -y "$1"
             ;;
 
         *)
-            echo "Unknown package system, unable to uninstall $package"
+            echo "Unknown package system, unable to uninstall $1"
             exit 1
             ;;
     esac
@@ -557,7 +557,7 @@ if [[ -d bin/ssh ]] && [[ -d .ssh ]]; then
         fi
     fi
 
-    fixPermissions .ssh/authorizedKeys 600
+    fixPermissions .ssh/authorized_keys 600
 fi
 
 if [[ -d .ssh ]] && promptYesNo "Update SSH config?"; then
@@ -580,7 +580,7 @@ if [[ -d bin ]]; then
         fi
     else
         if promptYesNo "Install fonts by copying bin/conf/fonts to Library/Fonts?"; then
-            find bin/conf/fonts -type f -iname \*.tts -exec cp \{\} ~/Library/Fonts \;
+            find bin/conf/fonts -type f \( -iname \*.ttf -o -iname \*.otf \) -exec cp \{\} ~/Library/Fonts \;
         fi
     fi
 fi
@@ -768,7 +768,7 @@ if promptYesNo "Set up dconf with default values?"; then
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/palette=['rgb(0,0,0)', 'rgb(170,0,0)', 'rgb(0,170,0)', 'rgb(170,85,0)', 'rgb(0,0,170)', 'rgb(170,0,170)', 'rgb(0,170,170)', 'rgb(170,170,170)', 'rgb(85,85,85)', 'rgb(255,85,85)', 'rgb(85,255,85)', 'rgb(255,255,85)', 'rgb(85,85,255)', 'rgb(255,85,255)', 'rgb(85,255,255)', 'rgb(255,255,255)']" \
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/scrollback-lines=100000" \
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/use-theme-colors=false" \
-        "/org/thome/system/location/enabled=false" \
+        "/org/gnome/system/location/enabled=false" \
     ; do
         key=${str%%=*}
         value=${str#*=}
@@ -783,7 +783,9 @@ if promptYesNo "Check for radio-related software packages?"; then
     fi
 
     if ! commandExists gqrx && promptYesNo "Install GQRX SDR?"; then
-        installPackage gqrx-sdr gnuradio rtl-sdr
+        for package in gqrx-sdr gnuradio rtl-sdr; do
+            installPackage "$package"
+        done
     fi
 
     if promptYesNo "Install/reinstall CHiRP?"; then
