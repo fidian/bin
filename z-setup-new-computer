@@ -411,8 +411,15 @@ fi
 
 fixPermissions .ssh 700
 
-if [[ -d .ssh ]] && [[ ! -f .ssh/id_rsa ]] && promptYesNo "Generate an SSH key?"; then
-    ssh-keygen
+if [[ -d .ssh ]] && [[ ! -f .ssh/id_ed25519 ]] && [[ ! -f .ssh/id_rsa ]] && promptYesNo "Generate an SSH key?"; then
+    ssh-keygen -t ed25519 -f .ssh/id_ed25519
+fi
+
+# Older computers may only have an RSA key
+sshPublicKey=.ssh/id_ed25519.pub
+
+if [[ ! -f "$sshPublicKey" ]] && [[ -f .ssh/id_rsa.pub ]]; then
+    sshPublicKey=.ssh/id_rsa.pub
 fi
 
 if ! commandExists google-chrome && promptYesNo "Download and install Google Chrome?"; then
@@ -425,7 +432,7 @@ if [[ ! -d bin/ ]] && promptYesNo "Clone bin folder?"; then
 
 https://github.com/settings/keys
 
-$(cat .ssh/id_rsa.pub)"
+$(cat "$sshPublicKey")"
     git clone git@github.com:fidian/bin.git
 fi
 
@@ -458,7 +465,7 @@ if commandExists nvm && [[ "$(nvm current)" == "none" ]]; then
 fi
 
 if commandExists npm && [[ ! -f .npmrc ]] && promptYesNo "Configure npm login credentials?"; then
-    secret npm > .npmrc
+    npm login
 fi
 
 if [[ -d bin/ ]] && commandExists npm && promptYesNo "Install or update node modules under bin/?"; then
@@ -531,7 +538,7 @@ fi
 
 # After git configured
 if [[ -d bin/ssh ]] && [[ -d .ssh ]]; then
-    sshKeyFrom=".ssh/id_rsa.pub"
+    sshKeyFrom="$sshPublicKey"
     sshKeyToDir="bin/ssh"
     sshKeyTo="$(hostname).pub"
     if [[ -f "$sshKeyFrom" ]] && [[ ! -f "$sshKeyToDir/$sshKeyTo" ]]; then
@@ -705,11 +712,8 @@ fi
 
 if [[ -d .MakeMKV ]] && commandExists makemkv && [[ ! -f .MakeMKV/settings.conf ]]; then
     if promptYesNo "Configure MakeMKV with registration key?"; then
-        requireCommand openssl
         requireCommand ccextractor
-
-        echo "Decoding secret: makemkv-key"
-        key=$(secret -d makemkv-key)
+        read -rp "MakeMKV registration key: " key
         cat > .MakeMKV/settings.conf << EOF
 app_DestinationDir = "$HOME"
 app_DestinationType = "3"
