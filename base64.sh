@@ -104,7 +104,7 @@ BEGIN {
 		decode64();
 	else
 		encode64();
-}' $@
+}' "$@"
 }
 else
 cat <<EOF
@@ -211,5 +211,5 @@ fi
 
 if [ "$BASH_SOURCE" == "$0" ]
 then
-	base64 $@
+	base64 "$@"
 fi

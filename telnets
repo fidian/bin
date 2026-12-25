@@ -1,7 +1,7 @@
 #!/bin/bash
 
 if [ ! -z "$2" ]; then
-	openssl s_client -host $1 -port $2
+	openssl s_client -host "$1" -port "$2"
 else 
-	openssl s_client -host $1
+	openssl s_client -host "$1"
 fi

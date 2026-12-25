@@ -210,7 +210,7 @@ function installPackage() {
 function installPackageFromUrl() {
     local url="$1" fn="${1##*/}"
     requireCommand curl
-    curl -o "$fn" "https://dl.google.com/linux/direct/$fn"
+    curl -fL -o "$fn" "$url"
 
     case "$packageSystem" in
         apt)
@@ -355,11 +355,11 @@ function setupGitConfig() {
 function uninstallPackage() {
     case "$packageSystem" in
         apt)
-            sudo apt remove -y "$package"
+            sudo apt remove -y "$1"
             ;;
 
         *)
-            echo "Unknown package system, unable to uninstall $package"
+            echo "Unknown package system, unable to uninstall $1"
             exit 1
             ;;
     esac
@@ -412,8 +412,15 @@ fi
 
 fixPermissions .ssh 700
 
-if [[ -d .ssh ]] && [[ ! -f .ssh/id_rsa ]] && promptYesNo "Generate an SSH key?"; then
-    ssh-keygen
+if [[ -d .ssh ]] && [[ ! -f .ssh/id_ed25519 ]] && [[ ! -f .ssh/id_rsa ]] && promptYesNo "Generate an SSH key?"; then
+    ssh-keygen -t ed25519 -f .ssh/id_ed25519
+fi
+
+# Older computers may only have an RSA key
+sshPublicKey=.ssh/id_ed25519.pub
+
+if [[ ! -f "$sshPublicKey" ]] && [[ -f .ssh/id_rsa.pub ]]; then
+    sshPublicKey=.ssh/id_rsa.pub
 fi
 
 if ! commandExists google-chrome && promptYesNo "Download and install Google Chrome?"; then
@@ -426,7 +433,7 @@ if [[ ! -d bin/ ]] && promptYesNo "Clone bin folder?"; then
 
 https://github.com/settings/keys
 
-$(cat .ssh/id_rsa.pub)"
+$(cat "$sshPublicKey")"
     git clone git@github.com:fidian/bin.git
 fi
 
@@ -443,15 +450,9 @@ loadNvm
 
 if ! commandExists nvm && promptYesNo "Download and install Node.js using nvm?"; then
     requireCommand curl
-
-    if [[ ! -f bin/pup ]]; then
-        echo "bin/pup is required"
-        exit 1;
-    fi
-
-    latestNvm=$(curl https://github.com/nvm-sh/nvm/releases | bin/pup 'h2 text{}' | head -n 1)
+    latestNvm=$(curl https://api.github.com/repos/nvm-sh/nvm/releases/latest | grep 'tag_name' | cut -d '"' -f 4)
     debug "Latest NVM version: $latestNvm"
-    curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/$latestNvm/install.sh" | PROFILE=/dev/null bash
+    curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/$latestNvm/install.sh" | PROFILE=/dev/null NVM_DIR= bash
 fi
 
 loadNvm
@@ -465,7 +466,7 @@ if commandExists nvm && [[ "$(nvm current)" == "none" ]]; then
 fi
 
 if commandExists npm && [[ ! -f .npmrc ]] && promptYesNo "Configure npm login credentials?"; then
-    secret npm > .npmrc
+    npm login
 fi
 
 if [[ -d bin/ ]] && commandExists npm && promptYesNo "Install or update node modules under bin/?"; then
@@ -537,8 +538,8 @@ if promptYesNo "Set up git configuration?"; then
 fi
 
 # After git configured
-if [[ -d bin/ssh ]] && -d [[ .ssh ]]; then
-    sshKeyFrom=".ssh/id_rsa.pub"
+if [[ -d bin/ssh ]] && [[ -d .ssh ]]; then
+    sshKeyFrom="$sshPublicKey"
     sshKeyToDir="bin/ssh"
     sshKeyTo="$(hostname).pub"
     if [[ -f "$sshKeyFrom" ]] && [[ ! -f "$sshKeyToDir/$sshKeyTo" ]]; then
@@ -564,7 +565,7 @@ if [[ -d bin/ssh ]] && -d [[ .ssh ]]; then
         fi
     fi
 
-    fixPermissions .ssh/authorizedKeys 600
+    fixPermissions .ssh/authorized_keys 600
 fi
 
 if [[ -d .ssh ]] && promptYesNo "Update SSH config?"; then
@@ -587,7 +588,7 @@ if [[ -d bin ]]; then
         fi
     else
         if promptYesNo "Install fonts by copying bin/conf/fonts to Library/Fonts?"; then
-            find bin/conf/fonts -type f -iname \*.tts -exec cp \{\} ~/Library/Fonts \;
+            find bin/conf/fonts -type f \( -iname \*.ttf -o -iname \*.otf \) -exec cp \{\} ~/Library/Fonts \;
         fi
     fi
 fi
@@ -712,11 +713,8 @@ fi
 
 if [[ -d .MakeMKV ]] && commandExists makemkv && [[ ! -f .MakeMKV/settings.conf ]]; then
     if promptYesNo "Configure MakeMKV with registration key?"; then
-        requireCommand openssl
         requireCommand ccextractor
-
-        echo "Decoding secret: makemkv-key"
-        key=$(secret -d makemkv-key)
+        read -rp "MakeMKV registration key: " key
         cat > .MakeMKV/settings.conf << EOF
 app_DestinationDir = "$HOME"
 app_DestinationType = "3"
@@ -748,7 +746,7 @@ if promptYesNo "Set up dconf with default values?"; then
         "/org/gnome/rhythmbox/sources/visible-columns=['post-time', 'rating', 'duration', 'genre', 'artist', 'first-seen', 'bitrate']" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/binding='<Primary><Alt>k'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/command='KeePass/edit'" \
-        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/name='KeePassX'" \
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/name='KeePassXC'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/binding='<Primary><Alt>minus'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/command='bin/mouse-down'" \
         "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/name='mouse down'" \
@@ -775,7 +773,7 @@ if promptYesNo "Set up dconf with default values?"; then
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/palette=['rgb(0,0,0)', 'rgb(170,0,0)', 'rgb(0,170,0)', 'rgb(170,85,0)', 'rgb(0,0,170)', 'rgb(170,0,170)', 'rgb(0,170,170)', 'rgb(170,170,170)', 'rgb(85,85,85)', 'rgb(255,85,85)', 'rgb(85,255,85)', 'rgb(255,255,85)', 'rgb(85,85,255)', 'rgb(255,85,255)', 'rgb(85,255,255)', 'rgb(255,255,255)']" \
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/scrollback-lines=100000" \
         "/org/gnome/terminal/legacy/profiles:/:b1dcc9dd-5262-4d8d-a863-c897e6d979b9/use-theme-colors=false" \
-        "/org/thome/system/location/enabled=false" \
+        "/org/gnome/system/location/enabled=false" \
     ; do
         key=${str%%=*}
         value=${str#*=}
@@ -790,26 +788,31 @@ if promptYesNo "Check for radio-related software packages?"; then
     fi
 
     if ! commandExists gqrx && promptYesNo "Install GQRX SDR?"; then
-        installPackage gqrx-sdr gnuradio rtl-sdr
+        for package in gqrx-sdr gnuradio rtl-sdr; do
+            installPackage "$package"
+        done
     fi
 
-    if promptYesNo "Install/reinstall CHiRP?"; then
-        mkdir -p Applications
-        debug "Removing old versions"
-        rm Applications/chirp-daily-*.flatpak &> /dev/null || :
-        debug "Finding download link"
-        fn=$(curl -s -L "https://trac.chirp.danplanet.com/download?stream=daily" | bin/pup 'a[href*="flatpak"] text{}')
-        name=${fn%.flatpak}
-        debug "Downloading CHiRP flatpak"
-        curl -so "Applications/$fn" "https://trac.chirp.danplanet.com/chirp_daily/${name#chirp-}/${fn}"
-        debug "Installing CHiRP"
-        flatpak install "Applications/$fn"
+    # The project's own download site refuses scripted downloads, and installing
+    # with pip breaks when the system's Python changes. The Flatpak includes
+    # everything it needs and "flatpak update" keeps it current.
+    # https://flathub.org/apps/com.chirpmyradio.chirp
+    if promptYesNo "Install/reinstall CHIRP?"; then
+        requireCommand flatpak
+        flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+
+        if flatpak install --user --noninteractive --or-update flathub com.chirpmyradio.chirp; then
+            debug "CHIRP installed. Start it from the menu or with: flatpak run com.chirpmyradio.chirp"
+        else
+            pauseUntilConfirmed "Error: Unable to install CHIRP from Flathub."
+        fi
+
         debug "Adding user to dialout group"
         sudo usermod -aG dialout "$USER"
     fi
 fi
 
-optional=($(findMissingPackages keepassx));
+optional=($(findMissingPackages keepassxc));
 
 if [[ "${#optional[@]}" -gt 0 ]] && promptYesNo "Check for and ask to install optional software?"; then
     debug "Missing optional packages: ${optional[*]}"
@@ -840,6 +843,16 @@ fi
 
 if promptYesNo "Install prerequisites for OpenVideoDownloader?"; then
     sudo apt install libfuse2t64 ffmpeg
+fi
+
+# Official yt-dlp release binary; update it later with "yt-dlp -U".
+# https://github.com/yt-dlp/yt-dlp/wiki/Installation
+if ! commandExists yt-dlp && promptYesNo "Install yt-dlp to ~/.local/bin?"; then
+    requireCommand curl
+    requireCommand ffmpeg
+    mkdir -p .local/bin
+    curl -fL -o .local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+    chmod a+rx .local/bin/yt-dlp
 fi
 
 echo ""
