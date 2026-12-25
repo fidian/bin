@@ -58,3 +58,6 @@
 [submodule "conf/vim/bundle/vim-astro"]
 	path = conf/vim/bundle/vim-astro
 	url = https://github.com/wuelnerdotexe/vim-astro
+[submodule "conf/vim/bundle/copilot-chat"]
+	path = conf/vim/bundle/copilot-chat
+	url = https://github.com/DanBradbury/copilot-chat.vim

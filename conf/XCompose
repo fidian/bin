@@ -1,3 +1,14 @@
+# IBus has rewritten this file to add the line:
+
+include "%L"
+
+# This is necessary to add your own Compose sequences
+# in addition to the builtin sequences of IBus. If this
+# is not what you want, just remove that line.
+#
+# A backup of the previous file contents has been made.
+
+
 # Install uim and restart X to get these to work for you
 include "/usr/share/X11/locale/en_US.UTF-8/Compose"
 

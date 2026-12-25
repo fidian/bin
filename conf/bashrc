@@ -345,7 +345,7 @@ case "${TERM}" in
         YEL='\[\033[0;33m\]'
         PRPL='\[\033[0;35m\]'
         RED='\[\033[0;31m\]'
-        GRAY='\[\033[1;30m\]'
+        GRAY='\[\033[90m\]'
         ;;
     vt100)
         # Eliminate fancy things like colors

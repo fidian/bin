@@ -321,6 +321,7 @@ function setupGitConfig() {
     git config --global alias.unpublish '!git push origin :$(git branch-name)'
     git config --global alias.unpushed "log @{u}.. --pretty=format:'%h %an %s'"
     git config --global merge.conflictstyle diff3
+    git config --global credential.helper store
 
     if commandExists gpg && promptYesNo "Sign commits using GPG?"; then
         git config --global user.signingkey 8F3B8C432F4393BD
