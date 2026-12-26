@@ -833,8 +833,9 @@ if systemctl --user status tracker-extract-3.service &> /dev/null; then
 fi
 
 if ! checkPort 8384 && promptYesNo "Install SyncThing and set up as a user service?"; then
-    curl -s https://syncthing.net/release-key.txt | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/syncthing.gpg > /dev/null
-    echo "deb https://apt.syncthing.net/ syncthing stable" | sudo tee /etc/apt/sources.list.d/syncthing.list > /dev/null
+    sudo mkdir -p /etc/apt/keyrings
+    curl -fsSL https://syncthing.net/release-key.txt | sudo gpg --dearmor -o /etc/apt/keyrings/syncthing.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/syncthing.gpg] https://apt.syncthing.net/ syncthing stable-v2" | sudo tee /etc/apt/sources.list.d/syncthing.list > /dev/null
     sudo apt update
     installPackage syncthing
     sudo systemctl enable syncthing@"$USER".service
